@@ -5,10 +5,20 @@ import time
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+from transformers import (
+    AutoModelForSeq2SeqLM,
+    AutoTokenizer
+)
 
-from similar_bill_search import SimilarBillSearch
-from structured_outputs import StructuredOutputGenerator, normalize_text
+from similar_bill_search import (
+    SimilarBillSearch
+)
+
+from structured_outputs import (
+    StructuredOutputGenerator,
+    normalize_text,
+    select_safe_summary
+)
 
 
 class LegisBriefPipeline:
@@ -17,7 +27,9 @@ class LegisBriefPipeline:
         project_root,
         device=None
     ):
-        self.project_root = Path(project_root)
+        self.project_root = Path(
+            project_root
+        )
 
         config_path = (
             self.project_root
@@ -28,7 +40,9 @@ class LegisBriefPipeline:
             "r",
             encoding="utf-8"
         ) as file:
-            project_config = json.load(file)
+            project_config = json.load(
+                file
+            )
 
         self.max_source_length = int(
             project_config[
@@ -53,7 +67,9 @@ class LegisBriefPipeline:
             "r",
             encoding="utf-8"
         ) as file:
-            self.generation_config = json.load(file)
+            self.generation_config = json.load(
+                file
+            )
 
         if device is None:
             device = (
@@ -62,7 +78,9 @@ class LegisBriefPipeline:
                 else "cpu"
             )
 
-        self.device = torch.device(device)
+        self.device = torch.device(
+            device
+        )
 
         model_directory = (
             self.project_root
@@ -70,19 +88,27 @@ class LegisBriefPipeline:
             / "t5_small_legisbrief_final"
         )
 
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            str(model_directory)
+        self.tokenizer = (
+            AutoTokenizer.from_pretrained(
+                str(model_directory)
+            )
         )
 
-        self.model = AutoModelForSeq2SeqLM.from_pretrained(
-            str(model_directory)
+        self.model = (
+            AutoModelForSeq2SeqLM.from_pretrained(
+                str(model_directory)
+            )
         )
 
         self.model.config.use_cache = True
-        self.model.to(self.device)
+
+        self.model.to(
+            self.device
+        )
 
         if self.device.type == "cuda":
             self.model.half()
+
         else:
             self.model.float()
 
@@ -92,13 +118,15 @@ class LegisBriefPipeline:
             StructuredOutputGenerator()
         )
 
-        self.similar_bill_search = SimilarBillSearch(
-            artifact_directory=(
-                self.project_root
-                / "artifacts"
-                / "similarity_search"
-            ),
-            device=self.device.type
+        self.similar_bill_search = (
+            SimilarBillSearch(
+                artifact_directory=(
+                    self.project_root
+                    / "artifacts"
+                    / "similarity_search"
+                ),
+                device=self.device.type
+            )
         )
 
     def _build_model_input(
@@ -106,15 +134,22 @@ class LegisBriefPipeline:
         title,
         bill_text
     ):
-        title = normalize_text(title)
-        bill_text = normalize_text(bill_text)
+        title = normalize_text(
+            title
+        )
+
+        bill_text = normalize_text(
+            bill_text
+        )
 
         if not bill_text:
             raise ValueError(
                 "Bill text is required."
             )
 
-        parts = ["summarize:"]
+        parts = [
+            "summarize:"
+        ]
 
         if title:
             parts.append(
@@ -125,10 +160,14 @@ class LegisBriefPipeline:
             f"bill text:\n{bill_text}"
         )
 
-        return "\n".join(parts)
+        return "\n".join(
+            parts
+        )
 
     def _generation_kwargs(self):
-        config = self.generation_config
+        config = (
+            self.generation_config
+        )
 
         kwargs = {
             "max_new_tokens": int(
@@ -171,13 +210,18 @@ class LegisBriefPipeline:
         }
 
         if kwargs["num_beams"] > 1:
-            kwargs["length_penalty"] = float(
+            kwargs[
+                "length_penalty"
+            ] = float(
                 config.get(
                     "length_penalty",
                     1.0
                 )
             )
-            kwargs["early_stopping"] = True
+
+            kwargs[
+                "early_stopping"
+            ] = True
 
         return kwargs
 
@@ -186,30 +230,42 @@ class LegisBriefPipeline:
         title,
         bill_text
     ):
-        input_text = self._build_model_input(
-            title,
-            bill_text
+        input_text = (
+            self._build_model_input(
+                title,
+                bill_text
+            )
         )
 
-        encoded_input = self.tokenizer(
-            input_text,
-            max_length=self.max_source_length,
-            truncation=True,
-            return_tensors="pt"
+        encoded_input = (
+            self.tokenizer(
+                input_text,
+                max_length=(
+                    self.max_source_length
+                ),
+                truncation=True,
+                return_tensors="pt"
+            )
         )
 
         encoded_input = {
-            key: value.to(self.device)
+            key: value.to(
+                self.device
+            )
             for key, value
             in encoded_input.items()
         }
 
-        start_time = time.perf_counter()
+        start_time = (
+            time.perf_counter()
+        )
 
         with torch.inference_mode():
-            generated_ids = self.model.generate(
-                **encoded_input,
-                **self._generation_kwargs()
+            generated_ids = (
+                self.model.generate(
+                    **encoded_input,
+                    **self._generation_kwargs()
+                )
             )
 
         generation_seconds = (
@@ -217,10 +273,12 @@ class LegisBriefPipeline:
             - start_time
         )
 
-        summary = self.tokenizer.decode(
-            generated_ids[0],
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=True
+        summary = (
+            self.tokenizer.decode(
+                generated_ids[0],
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=True
+            )
         )
 
         metadata = {
@@ -235,7 +293,9 @@ class LegisBriefPipeline:
                 ).sum().item()
             ),
             "generation_seconds": round(
-                float(generation_seconds),
+                float(
+                    generation_seconds
+                ),
                 4
             ),
             "generation_config": (
@@ -254,15 +314,49 @@ class LegisBriefPipeline:
         bill_text,
         top_k=5
     ):
-        summary, metadata = self.generate_summary(
-            title,
-            bill_text
+        generated_summary, metadata = (
+            self.generate_summary(
+                title,
+                bill_text
+            )
+        )
+
+        safe_summary, quality_metadata = (
+            select_safe_summary(
+                generated_summary=(
+                    generated_summary
+                ),
+                bill_text=bill_text,
+                title=title
+            )
+        )
+
+        metadata.update(
+            {
+                "summary_source": (
+                    quality_metadata[
+                        "summary_source"
+                    ]
+                ),
+                "summary_fallback_used": (
+                    quality_metadata[
+                        "fallback_used"
+                    ]
+                ),
+                "summary_quality_reason": (
+                    quality_metadata[
+                        "fallback_reason"
+                    ]
+                )
+            }
         )
 
         similar_bills = (
             self.similar_bill_search.semantic_search(
                 title=title,
-                summary_or_text=summary,
+                summary_or_text=(
+                    safe_summary
+                ),
                 top_k=top_k
             )
         )
@@ -271,8 +365,10 @@ class LegisBriefPipeline:
             self.structured_output_generator.create(
                 title=title,
                 bill_text=bill_text,
-                summary=summary,
-                similar_bills=similar_bills
+                summary=safe_summary,
+                similar_bills=(
+                    similar_bills
+                )
             )
         )
 
