@@ -1,6 +1,7 @@
 # Streamlit interface for LegisBrief-NLP.
 
 from pathlib import Path
+import json
 import shutil
 
 import pandas as pd
@@ -53,16 +54,28 @@ RUNTIME_PROJECT_ROOT = Path(
 )
 def prepare_runtime_project():
     """
-    Download the large model files and create the
-    folder structure expected by the pipeline.
+    Download the Hugging Face repository and rebuild
+    the folder structure expected by LegisBriefPipeline.
     """
 
-    RUNTIME_PROJECT_ROOT.mkdir(
-        parents=True,
-        exist_ok=True
+    download_root = Path(
+        "/tmp/LegisBrief_HF_Download"
     )
 
-    # Copy the lightweight files from GitHub.
+    # Start clean after every new app deployment.
+    for folder_path in [
+        RUNTIME_PROJECT_ROOT,
+        download_root
+    ]:
+        if folder_path.exists():
+            shutil.rmtree(folder_path)
+
+        folder_path.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+    # Copy the small configuration files stored in GitHub.
     local_project_files = [
         Path("project_config.json"),
         Path("structured_output_config.json"),
@@ -86,7 +99,7 @@ def prepare_runtime_project():
 
         if not source_path.exists():
             raise FileNotFoundError(
-                "Required GitHub file was not found: "
+                "Required GitHub file was not found:\n"
                 f"{source_path}"
             )
 
@@ -100,61 +113,227 @@ def prepare_runtime_project():
             destination_path
         )
 
-    # Download only the large folders from
-    # the Hugging Face model repository.
-    snapshot_download(
-        repo_id=HF_ARTIFACT_REPOSITORY,
-        repo_type="model",
-        local_dir=str(
-            RUNTIME_PROJECT_ROOT
-        ),
-        allow_patterns=[
-            "models/**",
-            "artifacts/**"
-        ]
+    # Download the complete public Hugging Face repository.
+    downloaded_repository = Path(
+        snapshot_download(
+            repo_id=HF_ARTIFACT_REPOSITORY,
+            repo_type="model",
+            local_dir=str(download_root)
+        )
     )
 
-    t5_model_directory = (
+    # Locate the fine-tuned T5 model.
+    t5_source_directory = None
+
+    for config_candidate in (
+        downloaded_repository.rglob(
+            "config.json"
+        )
+    ):
+        try:
+            with config_candidate.open(
+                "r",
+                encoding="utf-8"
+            ) as file:
+                candidate_config = json.load(file)
+
+        except Exception:
+            continue
+
+        model_type = str(
+            candidate_config.get(
+                "model_type",
+                ""
+            )
+        ).lower()
+
+        architectures = [
+            str(value).lower()
+            for value in candidate_config.get(
+                "architectures",
+                []
+            )
+        ]
+
+        is_t5_model = (
+            model_type == "t5"
+            or any(
+                "t5" in architecture
+                for architecture in architectures
+            )
+        )
+
+        candidate_directory = (
+            config_candidate.parent
+        )
+
+        tokenizer_exists = any(
+            file_path.exists()
+            for file_path in [
+                (
+                    candidate_directory
+                    / "tokenizer_config.json"
+                ),
+                (
+                    candidate_directory
+                    / "tokenizer.json"
+                ),
+                (
+                    candidate_directory
+                    / "spiece.model"
+                )
+            ]
+        )
+
+        weights_exist = any(
+            file_path.exists()
+            for file_path in [
+                (
+                    candidate_directory
+                    / "model.safetensors"
+                ),
+                (
+                    candidate_directory
+                    / "pytorch_model.bin"
+                )
+            ]
+        )
+
+        if (
+            is_t5_model
+            and tokenizer_exists
+            and weights_exist
+        ):
+            t5_source_directory = (
+                candidate_directory
+            )
+            break
+
+    if t5_source_directory is None:
+        raise FileNotFoundError(
+            "The fine-tuned T5 model could not be "
+            "located in the Hugging Face repository."
+        )
+
+    t5_destination_directory = (
         RUNTIME_PROJECT_ROOT
         / "models"
         / "t5_small_legisbrief_final"
     )
 
-    similarity_search_directory = (
+    shutil.copytree(
+        t5_source_directory,
+        t5_destination_directory,
+        dirs_exist_ok=True
+    )
+
+    # Locate the FAISS retrieval artifact folder.
+    faiss_candidates = list(
+        downloaded_repository.rglob(
+            "faiss_index.bin"
+        )
+    )
+
+    if not faiss_candidates:
+        raise FileNotFoundError(
+            "faiss_index.bin was not found in the "
+            "Hugging Face repository."
+        )
+
+    similarity_source_directory = (
+        faiss_candidates[0].parent
+    )
+
+    similarity_destination_directory = (
         RUNTIME_PROJECT_ROOT
         / "artifacts"
         / "similarity_search"
     )
 
+    shutil.copytree(
+        similarity_source_directory,
+        similarity_destination_directory,
+        dirs_exist_ok=True
+    )
+
+    # Locate the saved SentenceTransformer model.
+    modules_candidates = list(
+        downloaded_repository.rglob(
+            "modules.json"
+        )
+    )
+
+    if not modules_candidates:
+        raise FileNotFoundError(
+            "The SentenceTransformer modules.json "
+            "file was not found in the Hugging Face "
+            "repository."
+        )
+
+    modules_candidates = sorted(
+        modules_candidates,
+        key=lambda path: (
+            "sentence_transformer_model"
+            not in path.parts,
+            len(path.parts)
+        )
+    )
+
+    sentence_transformer_source = (
+        modules_candidates[0].parent
+    )
+
+    sentence_transformer_destination = (
+        similarity_destination_directory
+        / "sentence_transformer_model"
+    )
+
+    if not (
+        sentence_transformer_destination
+        / "modules.json"
+    ).exists():
+        shutil.copytree(
+            sentence_transformer_source,
+            sentence_transformer_destination,
+            dirs_exist_ok=True
+        )
+
+    # Validate the final runtime structure.
     required_runtime_files = [
         (
-            t5_model_directory
+            t5_destination_directory
             / "config.json"
         ),
         (
-            t5_model_directory
+            t5_destination_directory
             / "tokenizer_config.json"
         ),
         (
-            similarity_search_directory
+            similarity_destination_directory
             / "faiss_index.bin"
         ),
         (
-            similarity_search_directory
+            similarity_destination_directory
             / "bill_metadata.csv"
         ),
         (
-            similarity_search_directory
+            similarity_destination_directory
             / "sentence_transformer_model"
             / "modules.json"
         ),
         (
-            similarity_search_directory
+            similarity_destination_directory
             / "tfidf_vectorizer.joblib"
         ),
         (
-            similarity_search_directory
+            similarity_destination_directory
             / "tfidf_matrix.npz"
+        ),
+        (
+            RUNTIME_PROJECT_ROOT
+            / "outputs"
+            / "metrics"
+            / "t5_selected_generation_config.json"
         )
     ]
 
@@ -168,11 +347,11 @@ def prepare_runtime_project():
         file_path.exists()
         for file_path in [
             (
-                t5_model_directory
+                t5_destination_directory
                 / "model.safetensors"
             ),
             (
-                t5_model_directory
+                t5_destination_directory
                 / "pytorch_model.bin"
             )
         ]
@@ -180,8 +359,8 @@ def prepare_runtime_project():
 
     if missing_runtime_files:
         raise FileNotFoundError(
-            "The Hugging Face repository is "
-            "missing required files:\n"
+            "The runtime project is missing "
+            "required files:\n"
             + "\n".join(
                 missing_runtime_files
             )
@@ -190,11 +369,10 @@ def prepare_runtime_project():
     if not model_weights_exist:
         raise FileNotFoundError(
             "The trained T5 model weights were "
-            "not found in the Hugging Face repository."
+            "not copied into the runtime project."
         )
 
     return RUNTIME_PROJECT_ROOT
-
 
 @st.cache_resource(
     show_spinner=False
